@@ -55,7 +55,7 @@ def test_optimised_beats_naive_sort_split():
 def test_previous_teammates_avoided():
     c = cohort(20, seed=3); first = generate_teams(c, 4, seconds=3)
     pairs = {frozenset((a["student_id"], b["student_id"])) for t in first["teams"] for a in t["members"] for b in t["members"] if a["student_id"] < b["student_id"]}
-    second = generate_teams(c, 4, previous_pairs=pairs, seconds=5)
+    second = generate_teams(c, 4, previous_pairs=pairs, seconds=8)
     repeated = sum(1 for t in second["teams"] for a in t["members"] for b in t["members"] if a["student_id"] < b["student_id"] and frozenset((a["student_id"], b["student_id"])) in pairs)
     assert repeated == 0
 

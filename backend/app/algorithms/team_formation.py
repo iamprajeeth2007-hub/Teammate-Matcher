@@ -127,7 +127,7 @@ def generate_teams(students: list[Student], size: int, strategy="hybrid", remain
         a, b = (idx.get(p) for p in pair)
         if a is None or b is None: continue
         for t in range(T):
-            v = m.NewBoolVar(""); m.Add(v >= x[a, t] + x[b, t] - 1); obj.append(-400 * v)
+            v = m.NewBoolVar(""); m.Add(v >= x[a, t] + x[b, t] - 1); obj.append(-5000 * v)
     m.Maximize(sum(obj))
 
     # greedy snake-draft hint so the solver starts from a sensible solution
