@@ -39,7 +39,8 @@ def load_people(db, ids: list[str] | None = None, idx: SkillIndex | None = None)
         exps = [{"title": e["title"], "description": e.get("description") or "", "tech": e.get("tech") or [],
                  "url": e.get("url"), "year": e.get("year")} for e in se[p["id"]]]
         cands.append(Candidate(id=p["id"], name=p["full_name"], bio=p.get("bio") or "", skills=sk, interests=ints, preferred_roles=p.get("preferred_roles") or [],
-                               experience=exps, availability_hours=p.get("availability_hours"), college=p.get("college") or "", location=p.get("location") or "", department=p.get("department") or ""))
+                               experience=exps, availability_hours=p.get("availability_hours"), college=p.get("college") or "", location=p.get("location") or "", department=p.get("department") or "",
+                               avatar_url=p.get("avatar_url")))
         cats: dict[str, int] = {}
         for n, lv in sk.items():
             c = idx.resolve(n)["category"]; cats[c] = max(cats.get(c, 0), LEVEL[lv])

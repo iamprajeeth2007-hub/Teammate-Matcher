@@ -7,6 +7,7 @@ import { z } from 'zod';
 import { api, supabase, q } from '../lib/supabase';
 import { useAuth } from '../context/auth';
 import { Area, Btn, Card, Chip, Empty, ErrorBox, Icon, Input, Page, Score, Select, Spinner, TagPicker } from '../components/ui';
+import TeammateDiscovery from '../components/TeammateDiscovery';
 
 const CATS = ['Frontend', 'Backend', 'AI/ML', 'Data', 'Mobile', 'Design', 'DevOps', 'Embedded', 'Product'];
 const useSkills = () => useQuery({ queryKey: ['skills'], staleTime: Infinity, queryFn: () => q<any[]>(supabase.from('skills').select('id,name,category').order('name')) });
@@ -128,25 +129,7 @@ export function ProjectDetail() {
 
 /* ───── Teammates ───── */
 export function Teammates() {
-  const { session } = useAuth(); const uid = session!.user.id;
-  const [fl, setFl] = useState({ q: '', skills: '', skill_mode: 'ANY', college: '', location: '', interest: '', project_id: '' }); const [applied, setApplied] = useState(fl); const [page, setPage] = useState(1); const [open, setOpen] = useState<string | null>(null);
-  const projects = useQuery({ queryKey: ['ownprojects'], queryFn: () => q<any[]>(supabase.from('projects').select('id,title,open_positions').eq('owner_id', uid)) });
-  const res = useQuery({ queryKey: ['discover', applied, page], queryFn: () => api<any>('/students/discover?' + new URLSearchParams(Object.fromEntries(Object.entries({ ...applied, page: String(page), page_size: '12' }).filter(([, v]) => v)) as any)) });
-  const invite = useMutation({ mutationFn: (sid: string) => { const pr = projects.data!.find((x) => x.id === fl.project_id)!; return q(supabase.from('collaboration_invitations').insert({ project_id: pr.id, sender_id: uid, recipient_id: sid, project_title: pr.title, message: 'I think you would be a great fit for this project.' })); } });
-  return <Page title="Find teammates" sub="Search by skills, interests and college — or pick a project to rank by fit.">
-    <Card className="grid sm:grid-cols-3 lg:grid-cols-7 gap-2 !p-gutter-md items-end"><Input placeholder="Name or bio" aria-label="Name" value={fl.q} onChange={(e) => setFl({ ...fl, q: e.target.value })} /><Input placeholder="Skills: React, Python" aria-label="Skills" value={fl.skills} onChange={(e) => setFl({ ...fl, skills: e.target.value })} />
-      <Select value={fl.skill_mode} onChange={(v) => setFl({ ...fl, skill_mode: v })} options={ [['ANY', 'Any skill'], ['ALL', 'All skills']] } />
-      <Input placeholder="College" aria-label="College" value={fl.college} onChange={(e) => setFl({ ...fl, college: e.target.value })} /><Input placeholder="Interest" aria-label="Interest" value={fl.interest} onChange={(e) => setFl({ ...fl, interest: e.target.value })} />
-      <Select value={fl.project_id} onChange={(v) => setFl({ ...fl, project_id: v })} options={[['', 'Rank for project…'], ...(projects.data || []).map((p) => [p.id, p.title] as [string, string])]} /><Btn onClick={() => { setPage(1); setApplied(fl); }}>Search</Btn></Card>
-    <ErrorBox error={res.error} />{invite.isSuccess && <p className="p-3 rounded bg-pale-green text-secondary-30">Invitation sent.</p>}<ErrorBox error={invite.error} />
-    {res.isLoading ? <Spinner /> : !res.data?.items.length ? <Empty icon="person_search" title="No students found" hint="Loosen your filters." /> :
-      <div className="grid md:grid-cols-2 gap-gutter-md">{res.data.items.map((s: any) => <Card key={s.student_id} className="flex flex-col gap-2 !p-gutter-md">
-        <div className="flex justify-between"><div><p className="font-title text-title-md">{s.name}</p><p className="text-body-sm text-neutral-40">{s.college} · {s.department}</p></div><Score v={s.match?.score} /></div>
-        <div className="flex flex-wrap gap-1">{Object.entries(s.skills).slice(0, 6).map(([k, v]: any) => <Chip key={k} tone={v === 'advanced' ? 'green' : 'neutral'}>{k}</Chip>)}</div>
-        {s.match && <p className="text-body-sm text-neutral-40">{s.match.explanation}</p>}
-        {open === s.student_id && <div className="text-body-sm bg-light-neutral rounded p-3"><p>{s.bio || 'No bio yet.'}</p><p className="mt-1">Interests: {s.interests.join(', ') || '—'} · {s.experience_count} project(s) · {s.availability_hours ?? '?'} h/week</p>{s.match && <p className="mt-1">Suggested role: {s.match.suggested_contribution}</p>}</div>}
-        <div className="flex gap-2 mt-auto"><Btn v="ghost" onClick={() => setOpen(open === s.student_id ? null : s.student_id)}>View profile</Btn><Btn disabled={!fl.project_id || invite.isPending} title={fl.project_id ? '' : 'Choose a project first'} onClick={() => invite.mutate(s.student_id)}>Invite to project</Btn></div></Card>)}</div>}
-    {res.data?.total_pages > 1 && <div className="flex items-center justify-center gap-3"><Btn v="ghost" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</Btn><span>Page {res.data.page} of {res.data.total_pages} · {res.data.total} students</span><Btn v="ghost" disabled={!res.data.has_next} onClick={() => setPage((value) => value + 1)}>Next</Btn></div>}</Page>;
+  return <TeammateDiscovery />;
 }
 
 /* ───── My projects, create, manage ───── */

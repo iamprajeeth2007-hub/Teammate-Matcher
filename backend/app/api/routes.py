@@ -1,5 +1,5 @@
 import csv, io
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Body, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 from typing import Literal
@@ -22,6 +22,9 @@ class AnalyzeIn(BaseModel):
 class RecommendIn(AnalyzeIn):
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=20, ge=1, le=50)
+
+class ProjectRecommendationIn(BaseModel):
+    text: str = Field(default="", max_length=6000)
 
 @router.post("/projects/analyze")
 def analyze(body: AnalyzeIn, u: User = Depends(current_user)):
@@ -89,9 +92,12 @@ def recommendations(pid: str, page: int = Query(1, ge=1), page_size: int = Query
     return _project_recommendations(u, project["id"], req, page, page_size)
 
 @router.post("/projects/{pid}/recommendations/analyze")
-def analyze_project_recommendations(pid: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=50), u: User = Depends(current_user)):
+def analyze_project_recommendations(pid: str, body: ProjectRecommendationIn | None = Body(default=None),
+                                    page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=50),
+                                    u: User = Depends(current_user)):
     rate_limit(u.id); idx = skill_index(u.db); project, _ = _project_req(u, pid, idx)
-    description = " ".join(filter(None, [project.get("short_description"), project.get("description"), project.get("problem_statement")]))
+    saved_description = " ".join(filter(None, [project.get("short_description"), project.get("description"), project.get("problem_statement")]))
+    description = body.text.strip() if body and body.text.strip() else saved_description
     if len(description.strip()) < 20:
         raise HTTPException(422, "Add a project description of at least 20 characters before AI recommendations")
     analysis = _normalise_analysis(gemini.analyse(description, [s["name"] for s in idx.by_id.values()]), idx)
@@ -123,6 +129,7 @@ def discovery_filters(u: User = Depends(current_user)):
 
 @router.get("/students/discover")
 def discover(q: str = Query("", max_length=120), skills: str = "", skill_mode: Literal["ANY", "ALL"] = "ANY",
+             experience_level: Literal["beginner", "intermediate", "advanced"] | None = None,
              college: str = "", department: str = "", location: str = "", interest: str = "", interests: str = "",
              experience: str = "", min_experience: int | None = Query(None, ge=0),
              availability_min: int | None = Query(None, ge=0, le=80), availability_max: int | None = Query(None, ge=0, le=80),
@@ -134,17 +141,21 @@ def discover(q: str = Query("", max_length=120), skills: str = "", skill_mode: L
     want = {idx.canonical(s.strip()) or s.strip() for s in skills.split(",") if s.strip()}
     wanted_interests = [s.strip().casefold() for s in interests.split(",") if s.strip()]
     wanted_roles = [s.strip().casefold() for s in preferred_roles.split(",") if s.strip()]
+    wanted_colleges = [value.strip().casefold() for value in college.split(",") if value.strip()]
+    wanted_departments = [value.strip().casefold() for value in department.split(",") if value.strip()]
+    wanted_locations = [value.strip().casefold() for value in location.split(",") if value.strip()]
     if availability_min is not None and availability_max is not None and availability_min > availability_max:
         raise HTTPException(422, "availability_min must not exceed availability_max")
     def ok(c):
         if c.id == u.id: return False
         if q and q.lower() not in f"{c.name} {c.bio}".lower(): return False
-        if college and college.lower() not in c.college.lower(): return False
-        if department and department.lower() not in c.department.lower(): return False
-        if location and location.lower() not in c.location.lower(): return False
+        if wanted_colleges and not any(value in c.college.casefold() for value in wanted_colleges): return False
+        if wanted_departments and not any(value in c.department.casefold() for value in wanted_departments): return False
+        if wanted_locations and not any(value in c.location.casefold() for value in wanted_locations): return False
         if interest and interest.lower() not in " ".join(c.interests).lower(): return False
         candidate_skills = set(c.skills)
         if want and not (want <= candidate_skills if skill_mode == "ALL" else bool(want & candidate_skills)): return False
+        if experience_level and experience_level not in c.skills.values(): return False
         candidate_interests = {value.casefold() for value in c.interests}
         if wanted_interests and not any(value in candidate_interests for value in wanted_interests): return False
         candidate_roles = {value.casefold() for value in c.preferred_roles}
@@ -171,7 +182,7 @@ def discover(q: str = Query("", max_length=120), skills: str = "", skill_mode: L
     else:
         order = sorted(cands, key=lambda c: (c.name.casefold(), c.id), reverse=sort_order == "desc")
     total = len(order); page_items = order[(page - 1) * page_size: page * page_size]
-    items = [{"student_id": c.id, "name": c.name, "college": c.college, "department": c.department, "location": c.location, "bio": c.bio,
+    items = [{"student_id": c.id, "name": c.name, "avatar_url": c.avatar_url, "college": c.college, "department": c.department, "location": c.location, "bio": c.bio,
               "skills": c.skills, "interests": c.interests, "experience": c.experience, "experience_count": len(c.experience), "availability_hours": c.availability_hours,
               "match": scored.get(c.id)} for c in page_items]
     return {"total": total, "page": page, "page_size": page_size, "total_pages": (total + page_size - 1) // page_size,

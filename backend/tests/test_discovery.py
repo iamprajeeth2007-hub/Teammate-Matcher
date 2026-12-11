@@ -19,11 +19,11 @@ SKILLS = [
 PROFILES = [
     {"id": "self", "role": "student", "full_name": "Current User"},
     {"id": "alice", "role": "student", "full_name": "Alice", "college": "Uni", "department": "CS",
-     "bio": "Frontend builder", "preferred_roles": ["Frontend Developer"], "availability_hours": 12},
+     "location": "Remote", "bio": "Frontend builder", "preferred_roles": ["Frontend Developer"], "availability_hours": 12},
     {"id": "ben", "role": "student", "full_name": "Ben", "college": "Uni", "department": "IS",
-     "bio": "Backend builder", "preferred_roles": ["Backend Developer"], "availability_hours": 8},
+     "location": "Campus", "bio": "Backend builder", "preferred_roles": ["Backend Developer"], "availability_hours": 8},
     {"id": "cara", "role": "student", "full_name": "Cara", "college": "Other", "department": "CS",
-     "bio": "Full stack healthcare builder", "preferred_roles": ["Full-Stack Developer"], "availability_hours": 20},
+     "location": "Remote", "bio": "Full stack healthcare builder", "preferred_roles": ["Full-Stack Developer"], "availability_hours": 20},
 ]
 
 
@@ -97,6 +97,11 @@ def test_discovery_supports_any_and_all_skill_matching(client):
     assert {item["student_id"] for item in any_match.json()["items"]} == {"alice", "ben", "cara"}
     assert [item["student_id"] for item in all_match.json()["items"]] == ["cara"]
 
+def test_discovery_filters_by_skill_proficiency(client):
+    advanced = client.get("/api/students/discover", params={"experience_level": "advanced"})
+    intermediate = client.get("/api/students/discover", params={"experience_level": "intermediate"})
+    assert {item["student_id"] for item in advanced.json()["items"]} == {"alice", "cara"}
+    assert {item["student_id"] for item in intermediate.json()["items"]} == {"ben", "cara"}
 
 def test_discovery_combines_filters_and_paginates(client):
     response = client.get("/api/students/discover", params={
@@ -107,6 +112,14 @@ def test_discovery_combines_filters_and_paginates(client):
     assert response.status_code == 200
     assert response.json()["total"] == 1
     assert response.json()["items"][0]["student_id"] == "cara"
+
+def test_discovery_supports_multiple_dynamic_filter_values(client):
+    response = client.get("/api/students/discover", params={
+        "college": "Uni,Other", "department": "CS,IS", "location": "Remote,Campus",
+        "preferred_roles": "Frontend Developer,Backend Developer,Full-Stack Developer", "page_size": 5,
+    })
+    assert response.status_code == 200
+    assert {item["student_id"] for item in response.json()["items"]} == {"alice", "ben", "cara"}
 
 
 def test_discovery_skill_filters_exclude_other_candidates(client):
@@ -122,7 +135,7 @@ def test_discovery_returns_dynamic_filter_options(client):
     assert filters.json()["skills"] == ["Python", "React"]
     assert filters.json()["interests"] == ["AI", "Healthcare"]
     assert filters.json()["colleges"] == ["Other", "Uni"]
-    assert filters.json()["locations"] == []
+    assert filters.json()["locations"] == ["Campus", "Remote"]
 
 
 def test_project_requirements_are_only_visible_to_the_owner():

@@ -24,7 +24,7 @@ class Candidate:
     skills: dict[str, str] = field(default_factory=dict)        # canonical skill -> proficiency
     interests: list[str] = field(default_factory=list); preferred_roles: list[str] = field(default_factory=list)
     experience: list[dict] = field(default_factory=list); availability_hours: int | None = None
-    college: str = ""; location: str = ""; department: str = ""
+    college: str = ""; location: str = ""; department: str = ""; avatar_url: str | None = None
 
 def _toks(xs): return {t for x in xs for t in x.lower().replace("/", " ").split() if len(t) > 2}
 
@@ -76,7 +76,10 @@ def score_all(req: ProjectReq, cands: list[Candidate]) -> list[dict]:
         all_matched = {**matched, **optional_matched}
         best = max(all_matched, key=all_matched.get) if all_matched else None
         out.append({
-            "student_id": c.id, "name": c.name, "college": c.college, "score": score,
+            "student_id": c.id, "name": c.name, "avatar_url": c.avatar_url, "college": c.college,
+            "department": c.department, "location": c.location, "bio": c.bio,
+            "skills": c.skills, "interests": c.interests, "experience": c.experience,
+            "experience_count": len(c.experience), "availability_hours": c.availability_hours, "score": score,
             "matching_skills": sorted(all_matched), "missing_skills": missing,
             "matching_optional_skills": sorted(optional_matched), "missing_optional_skills": optional_missing,
             "matching_interests": matching_interests,
