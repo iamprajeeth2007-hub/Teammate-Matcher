@@ -2,17 +2,17 @@ import { ReactNode } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuth } from './context/auth';
 import Shell from './components/Shell';
-import { Spinner } from './components/ui';
+import { ErrorBox, Spinner } from './components/ui';
 import { Landing, Auth } from './pages/Public';
 import { Notifications } from './pages/Shared';
 import { Dashboard, Profile, Explore, ProjectDetail, Teammates, MyProjects, NewProject, ManageProject, Applications, MyTeams, Classrooms } from './pages/Student';
 import { OrgDashboard, NewClassroom, ClassroomDetail, SessionPage } from './pages/Organizer';
 
 function Guard({ role, children }: { role: 'student' | 'organizer'; children: ReactNode }) {
-  const { session, profile, loading } = useAuth();
+  const { session, profile, loading, profileError } = useAuth();
   if (loading) return <Spinner />;
   if (!session) return <Navigate to="/auth" replace />;
-  if (!profile) return <Spinner />;
+  if (!profile) return profileError ? <ErrorBox error={profileError} /> : <Spinner />;
   if (profile.role !== role) return <Navigate to={profile.role === 'organizer' ? '/org' : '/app'} replace />;
   return <>{children}</>;
 }

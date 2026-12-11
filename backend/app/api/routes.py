@@ -2,6 +2,7 @@ import csv, io
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
+from typing import Literal
 from ..core.auth import User, current_user, require_organizer
 from ..core.config import settings
 from ..algorithms.team_formation import generate_teams, build_team_result, score_team
@@ -18,39 +19,123 @@ def health(): return {"ok": True, "gemini_configured": bool(settings.gemini_api_
 class AnalyzeIn(BaseModel):
     text: str = Field(min_length=20, max_length=6000)
 
+class RecommendIn(AnalyzeIn):
+    page: int = Field(default=1, ge=1)
+    page_size: int = Field(default=20, ge=1, le=50)
+
 @router.post("/projects/analyze")
 def analyze(body: AnalyzeIn, u: User = Depends(current_user)):
     rate_limit(u.id); idx = skill_index(u.db)
     out = gemini.analyse(body.text, [s["name"] for s in idx.by_id.values()])
-    skills, unknown = [], []
-    for s in out.required_skills:                                  # normalise Gemini's names onto canonical skills
-        r = idx.resolve(s.name)
-        (skills if r else unknown).append({"name": r["name"] if r else s.name, "importance": s.importance, "is_technology": s.is_technology, "skill_id": r["id"] if r else None})
-    res = out.model_dump(); res["required_skills"] = skills; res["unrecognised_skills"] = unknown
-    return res
+    return _normalise_analysis(out, idx)
 
 # ── Candidate discovery / recommendations ───────────────────────────
+def _normalise_analysis(out, idx):
+    result = out.model_dump()
+    unrecognised = []
+    for field in ("required_skills", "optional_skills"):
+        known, unknown = [], []
+        for skill in result[field]:
+            resolved = idx.resolve(skill["name"])
+            item = {**skill, "name": resolved["name"] if resolved else skill["name"], "skill_id": resolved["id"] if resolved else None}
+            (known if resolved else unknown).append(item)
+        result[field] = known
+        unrecognised.extend({**item, "optional": field == "optional_skills"} for item in unknown)
+    result["unrecognised_skills"] = unrecognised
+    return result
+
+def _analysis_req(result, title: str = "", description: str = "", category: str = "", weekly_hours: int | None = None):
+    return ProjectReq(
+        title=title, description=description, category=category or result["project_category"],
+        skills={item["name"]: float(item["importance"]) for item in result["required_skills"]},
+        optional_skills={item["name"]: float(item["importance"]) for item in result["optional_skills"]},
+        roles=result["recommended_roles"], keywords=result["keywords"],
+        preferred_interests=result["preferred_interests"],
+        experience_preferences=result["experience_preferences"] or result["preferred_experience"],
+        weekly_hours=weekly_hours,
+    )
+
 def _project_req(u: User, pid: str, idx):
-    p = u.db.get("projects", select="*,project_requirements(skill_id,importance)", id=f"eq.{pid}")
+    p = u.db.get("projects", select="*,project_requirements(skill_id,importance,skills(name))", id=f"eq.{pid}")
     if not p or p[0]["owner_id"] != u.id: raise HTTPException(404, "Project not found")
     p = p[0]
     return p, ProjectReq(title=p["title"], description=f"{p.get('short_description') or ''} {p.get('description') or ''}", category=p.get("category") or "",
-        skills={idx.by_id[r["skill_id"]]["name"]: float(r["importance"]) for r in p["project_requirements"] if r["skill_id"] in idx.by_id},
+        skills={idx.by_id[r["skill_id"]]["name"]: float(r["importance"]) for r in p.get("project_requirements", []) if r["skill_id"] in idx.by_id},
         roles=p.get("required_roles") or [], keywords=p.get("keywords") or [], weekly_hours=p.get("weekly_commitment"))
 
-@router.get("/projects/{pid}/recommendations")
-def recommendations(pid: str, limit: int = 20, u: User = Depends(current_user)):
-    idx = skill_index(u.db); p, req = _project_req(u, pid, idx)
+@router.get("/projects/{pid}/requirements")
+def project_requirements(pid: str, u: User = Depends(current_user)):
+    idx = skill_index(u.db); project, req = _project_req(u, pid, idx)
+    return {
+        "project_id": project["id"], "title": project["title"], "category": project.get("category"),
+        "required_roles": req.roles, "keywords": req.keywords, "weekly_commitment": req.weekly_hours,
+        "required_skills": [
+            {"skill_id": item["skill_id"], "name": idx.by_id[item["skill_id"]]["name"], "importance": item["importance"]}
+            for item in project.get("project_requirements", []) if item["skill_id"] in idx.by_id
+        ],
+    }
+
+def _project_recommendations(u: User, pid: str, req: ProjectReq, page: int, page_size: int):
     members = {m["student_id"] for m in u.db.get("project_members", select="student_id", project_id=f"eq.{pid}")}
-    cands, _ = load_people(u.db, idx=idx)
+    cands, _ = load_people(u.db, idx=skill_index(u.db))
     cands = [c for c in cands if c.id != u.id and c.id not in members]
-    return score_all(req, cands)[:min(limit, 50)]
+    ranked = score_all(req, cands); total = len(ranked); start = (page - 1) * page_size
+    return {"total": total, "page": page, "page_size": page_size, "total_pages": (total + page_size - 1) // page_size,
+            "items": ranked[start:start + page_size]}
+
+@router.get("/projects/{pid}/recommendations")
+def recommendations(pid: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=50), u: User = Depends(current_user)):
+    idx = skill_index(u.db); project, req = _project_req(u, pid, idx)
+    return _project_recommendations(u, project["id"], req, page, page_size)
+
+@router.post("/projects/{pid}/recommendations/analyze")
+def analyze_project_recommendations(pid: str, page: int = Query(1, ge=1), page_size: int = Query(20, ge=1, le=50), u: User = Depends(current_user)):
+    rate_limit(u.id); idx = skill_index(u.db); project, _ = _project_req(u, pid, idx)
+    description = " ".join(filter(None, [project.get("short_description"), project.get("description"), project.get("problem_statement")]))
+    if len(description.strip()) < 20:
+        raise HTTPException(422, "Add a project description of at least 20 characters before AI recommendations")
+    analysis = _normalise_analysis(gemini.analyse(description, [s["name"] for s in idx.by_id.values()]), idx)
+    req = _analysis_req(analysis, project["title"], description, project.get("category") or "", project.get("weekly_commitment"))
+    return {"analysis": analysis, **_project_recommendations(u, project["id"], req, page, page_size)}
+
+@router.post("/students/recommendations")
+def natural_language_recommendations(body: RecommendIn, u: User = Depends(current_user)):
+    rate_limit(u.id); idx = skill_index(u.db)
+    analysis = _normalise_analysis(gemini.analyse(body.text, [s["name"] for s in idx.by_id.values()]), idx)
+    req = _analysis_req(analysis, description=body.text)
+    candidates, _ = load_people(u.db, idx=idx)
+    ranked = score_all(req, [candidate for candidate in candidates if candidate.id != u.id])
+    total = len(ranked); start = (body.page - 1) * body.page_size
+    return {"analysis": analysis, "total": total, "page": body.page, "page_size": body.page_size,
+            "total_pages": (total + body.page_size - 1) // body.page_size, "items": ranked[start:start + body.page_size]}
+
+@router.get("/students/filters")
+def discovery_filters(u: User = Depends(current_user)):
+    idx = skill_index(u.db); candidates, _ = load_people(u.db, idx=idx)
+    return {
+        "skills": sorted({name for candidate in candidates for name in candidate.skills}, key=str.casefold),
+        "interests": sorted({name for candidate in candidates for name in candidate.interests}, key=str.casefold),
+        "colleges": sorted({candidate.college for candidate in candidates if candidate.college}, key=str.casefold),
+        "departments": sorted({candidate.department for candidate in candidates if candidate.department}, key=str.casefold),
+        "locations": sorted({candidate.location for candidate in candidates if candidate.location}, key=str.casefold),
+        "preferred_roles": sorted({role for candidate in candidates for role in candidate.preferred_roles}, key=str.casefold),
+    }
 
 @router.get("/students/discover")
-def discover(q: str = "", skills: str = "", college: str = "", department: str = "", location: str = "", interest: str = "",
-             project_id: str | None = None, page: int = 1, page_size: int = Query(12, le=50), u: User = Depends(current_user)):
+def discover(q: str = Query("", max_length=120), skills: str = "", skill_mode: Literal["ANY", "ALL"] = "ANY",
+             college: str = "", department: str = "", location: str = "", interest: str = "", interests: str = "",
+             experience: str = "", min_experience: int | None = Query(None, ge=0),
+             availability_min: int | None = Query(None, ge=0, le=80), availability_max: int | None = Query(None, ge=0, le=80),
+             preferred_roles: str = "", project_id: str | None = None,
+             page: int = Query(1, ge=1), page_size: int = Query(12, ge=1, le=50),
+             sort_by: Literal["match", "name", "availability", "experience"] = "match",
+             sort_order: Literal["asc", "desc"] = "desc", u: User = Depends(current_user)):
     idx = skill_index(u.db); cands, _ = load_people(u.db, idx=idx)
-    want = [idx.canonical(s) or s for s in skills.split(",") if s.strip()]
+    want = {idx.canonical(s.strip()) or s.strip() for s in skills.split(",") if s.strip()}
+    wanted_interests = [s.strip().casefold() for s in interests.split(",") if s.strip()]
+    wanted_roles = [s.strip().casefold() for s in preferred_roles.split(",") if s.strip()]
+    if availability_min is not None and availability_max is not None and availability_min > availability_max:
+        raise HTTPException(422, "availability_min must not exceed availability_max")
     def ok(c):
         if c.id == u.id: return False
         if q and q.lower() not in f"{c.name} {c.bio}".lower(): return False
@@ -58,18 +143,39 @@ def discover(q: str = "", skills: str = "", college: str = "", department: str =
         if department and department.lower() not in c.department.lower(): return False
         if location and location.lower() not in c.location.lower(): return False
         if interest and interest.lower() not in " ".join(c.interests).lower(): return False
-        return all(s in c.skills for s in want)
+        candidate_skills = set(c.skills)
+        if want and not (want <= candidate_skills if skill_mode == "ALL" else bool(want & candidate_skills)): return False
+        candidate_interests = {value.casefold() for value in c.interests}
+        if wanted_interests and not any(value in candidate_interests for value in wanted_interests): return False
+        candidate_roles = {value.casefold() for value in c.preferred_roles}
+        if wanted_roles and not any(value in candidate_roles for value in wanted_roles): return False
+        if experience and not any(experience.casefold() in " ".join([e["title"], e["description"], *e["tech"]]).casefold() for e in c.experience): return False
+        if min_experience is not None and len(c.experience) < min_experience: return False
+        if availability_min is not None and (c.availability_hours is None or c.availability_hours < availability_min): return False
+        if availability_max is not None and (c.availability_hours is None or c.availability_hours > availability_max): return False
+        return True
     cands = [c for c in cands if ok(c)]
     if project_id: _, req = _project_req(u, project_id, idx)
     else: req = ProjectReq(skills={s: 1.0 for s in want}) if want else None
-    if req and req.skills:
-        scored = {r["student_id"]: r for r in score_all(req, cands)}; order = sorted(cands, key=lambda c: (-scored[c.id]["score"], c.id))
-    else: scored = {}; order = sorted(cands, key=lambda c: c.name)
+    if req and (req.skills or req.optional_skills):
+        scored = {r["student_id"]: r for r in score_all(req, cands)}
+    else: scored = {}
+    if sort_by == "match":
+        order = sorted(cands, key=lambda c: ((-scored[c.id]["score"] if sort_order == "desc" else scored[c.id]["score"]), c.id)) if scored else sorted(cands, key=lambda c: (c.name.casefold(), c.id))
+    elif sort_by == "availability":
+        known = [c for c in cands if c.availability_hours is not None]
+        known.sort(key=lambda c: (c.availability_hours, c.id), reverse=sort_order == "desc")
+        order = known + [c for c in cands if c.availability_hours is None]
+    elif sort_by == "experience":
+        order = sorted(cands, key=lambda c: (len(c.experience), c.id), reverse=sort_order == "desc")
+    else:
+        order = sorted(cands, key=lambda c: (c.name.casefold(), c.id), reverse=sort_order == "desc")
     total = len(order); page_items = order[(page - 1) * page_size: page * page_size]
     items = [{"student_id": c.id, "name": c.name, "college": c.college, "department": c.department, "location": c.location, "bio": c.bio,
-              "skills": c.skills, "interests": c.interests, "experience_count": len(c.experience), "availability_hours": c.availability_hours,
+              "skills": c.skills, "interests": c.interests, "experience": c.experience, "experience_count": len(c.experience), "availability_hours": c.availability_hours,
               "match": scored.get(c.id)} for c in page_items]
-    return {"total": total, "page": page, "page_size": page_size, "items": items}
+    return {"total": total, "page": page, "page_size": page_size, "total_pages": (total + page_size - 1) // page_size,
+            "has_next": page * page_size < total, "items": items}
 
 # ── Classroom team generation ───────────────────────────────────────
 class GenIn(BaseModel):

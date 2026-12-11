@@ -30,7 +30,7 @@ export function Dashboard() {
 
 /* ───── Profile / onboarding ───── */
 export function Profile({ onboarding = false }: { onboarding?: boolean }) {
-  const { profile, session, refresh } = useAuth(); const nav = useNavigate(); const uid = session!.user.id;
+  const { profile, profileError, session, refresh } = useAuth(); const nav = useNavigate(); const uid = session!.user.id;
   const skills = useSkills(), interests = useInterests();
   const mine = useQuery({ queryKey: ['myprofile', uid], queryFn: async () => ({
     skills: await q<any[]>(supabase.from('student_skills').select('skill_id,proficiency').eq('student_id', uid)),
@@ -42,16 +42,20 @@ export function Profile({ onboarding = false }: { onboarding?: boolean }) {
     setF({ ...profile }); const sid = Object.fromEntries(skills.data.map((s) => [s.id, s.name])); const iid = Object.fromEntries(interests.data.map((s) => [s.id, s.name]));
     setSk(Object.fromEntries(mine.data.skills.map((r) => [sid[r.skill_id], r.proficiency]))); setInts(mine.data.interests.map((r) => iid[r.interest_id])); setExp(mine.data.exp); } }, [profile, mine.data, skills.data, interests.data]);
   const save = useMutation({ mutationFn: async () => {
-    const { id, role, ...rest } = f; await q(supabase.from('profiles').update({ ...rest, onboarded: true, academic_year: rest.academic_year ? Number(rest.academic_year) : null, availability_hours: rest.availability_hours ? Number(rest.availability_hours) : null }).eq('id', uid));
-    await q(supabase.from('student_skills').delete().eq('student_id', uid));
-    const rows = Object.entries(sk).map(([n, p]) => ({ student_id: uid, skill_id: skills.data!.find((s) => s.name === n)!.id, proficiency: p })); if (rows.length) await q(supabase.from('student_skills').insert(rows));
-    await q(supabase.from('student_interests').delete().eq('student_id', uid));
-    const ir = ints.map((n) => ({ student_id: uid, interest_id: interests.data!.find((s) => s.name === n)!.id })); if (ir.length) await q(supabase.from('student_interests').insert(ir));
-    await q(supabase.from('student_experience').delete().eq('student_id', uid));
-    const er = exp.filter((e) => e.title?.trim()).map((e) => ({ student_id: uid, title: e.title, description: e.description, tech: e.tech || [], url: e.url, year: e.year ? Number(e.year) : null })); if (er.length) await q(supabase.from('student_experience').insert(er));
+    const { id, role, ...rest } = f;
+    const skillRows = Object.entries(sk).map(([n, p]) => ({ skill_id: skills.data!.find((s) => s.name === n)!.id, proficiency: p }));
+    const ir = ints.map((n) => interests.data!.find((s) => s.name === n)!.id);
+    const experienceRows = exp.filter((e) => e.title?.trim()).map((e) => ({ title: e.title.trim(), description: e.description || null, tech: e.tech || [], url: e.url || null, year: e.year ? Number(e.year) : null }));
+    await q(supabase.rpc('save_student_profile', {
+      p_profile: { ...rest, academic_year: rest.academic_year ? Number(rest.academic_year) : null, availability_hours: rest.availability_hours !== '' && rest.availability_hours != null ? Number(rest.availability_hours) : null },
+      p_skills: skillRows,
+      p_interest_ids: ir,
+      p_experience: experienceRows,
+    }));
   }, onSuccess: async () => { await refresh(); setSaved(true); setErr(null); if (onboarding) nav('/app'); }, onError: setErr });
   const upload = async (file: File) => { try { const path = `${uid}/avatar-${Date.now()}`; const { error } = await supabase.storage.from('avatars').upload(path, file, { upsert: true, contentType: file.type }); if (error) throw error;
     setF({ ...f, avatar_url: supabase.storage.from('avatars').getPublicUrl(path).data.publicUrl }); } catch (e) { setErr(e); } };
+  if (profileError || mine.error || skills.error || interests.error) return <Page title={onboarding ? 'Set up your profile' : 'My profile'}><ErrorBox error={profileError || mine.error || skills.error || interests.error} /></Page>;
   if (!f) return <Spinner />; const set = (k: string) => (e: any) => setF({ ...f, [k]: e.target.value });
   return <Page title={onboarding ? 'Set up your profile' : 'My profile'} sub="This powers classroom team matching and teammate discovery." actions={<Btn onClick={() => save.mutate()} disabled={save.isPending}>{save.isPending ? 'Saving…' : 'Save profile'}</Btn>}>
     <ErrorBox error={err} />{saved && <p className="p-3 rounded bg-pale-green text-secondary-30">Profile saved.</p>}
@@ -125,14 +129,15 @@ export function ProjectDetail() {
 /* ───── Teammates ───── */
 export function Teammates() {
   const { session } = useAuth(); const uid = session!.user.id;
-  const [fl, setFl] = useState({ q: '', skills: '', college: '', location: '', interest: '', project_id: '' }); const [applied, setApplied] = useState(fl); const [open, setOpen] = useState<string | null>(null);
+  const [fl, setFl] = useState({ q: '', skills: '', skill_mode: 'ANY', college: '', location: '', interest: '', project_id: '' }); const [applied, setApplied] = useState(fl); const [page, setPage] = useState(1); const [open, setOpen] = useState<string | null>(null);
   const projects = useQuery({ queryKey: ['ownprojects'], queryFn: () => q<any[]>(supabase.from('projects').select('id,title,open_positions').eq('owner_id', uid)) });
-  const res = useQuery({ queryKey: ['discover', applied], queryFn: () => api<any>('/students/discover?' + new URLSearchParams(Object.fromEntries(Object.entries(applied).filter(([, v]) => v)) as any)) });
+  const res = useQuery({ queryKey: ['discover', applied, page], queryFn: () => api<any>('/students/discover?' + new URLSearchParams(Object.fromEntries(Object.entries({ ...applied, page: String(page), page_size: '12' }).filter(([, v]) => v)) as any)) });
   const invite = useMutation({ mutationFn: (sid: string) => { const pr = projects.data!.find((x) => x.id === fl.project_id)!; return q(supabase.from('collaboration_invitations').insert({ project_id: pr.id, sender_id: uid, recipient_id: sid, project_title: pr.title, message: 'I think you would be a great fit for this project.' })); } });
   return <Page title="Find teammates" sub="Search by skills, interests and college — or pick a project to rank by fit.">
-    <Card className="grid sm:grid-cols-3 lg:grid-cols-6 gap-2 !p-gutter-md items-end"><Input placeholder="Name or bio" aria-label="Name" value={fl.q} onChange={(e) => setFl({ ...fl, q: e.target.value })} /><Input placeholder="Skills: React, Python" aria-label="Skills" value={fl.skills} onChange={(e) => setFl({ ...fl, skills: e.target.value })} />
+    <Card className="grid sm:grid-cols-3 lg:grid-cols-7 gap-2 !p-gutter-md items-end"><Input placeholder="Name or bio" aria-label="Name" value={fl.q} onChange={(e) => setFl({ ...fl, q: e.target.value })} /><Input placeholder="Skills: React, Python" aria-label="Skills" value={fl.skills} onChange={(e) => setFl({ ...fl, skills: e.target.value })} />
+      <Select value={fl.skill_mode} onChange={(v) => setFl({ ...fl, skill_mode: v })} options={ [['ANY', 'Any skill'], ['ALL', 'All skills']] } />
       <Input placeholder="College" aria-label="College" value={fl.college} onChange={(e) => setFl({ ...fl, college: e.target.value })} /><Input placeholder="Interest" aria-label="Interest" value={fl.interest} onChange={(e) => setFl({ ...fl, interest: e.target.value })} />
-      <Select value={fl.project_id} onChange={(v) => setFl({ ...fl, project_id: v })} options={[['', 'Rank for project…'], ...(projects.data || []).map((p) => [p.id, p.title] as [string, string])]} /><Btn onClick={() => setApplied(fl)}>Search</Btn></Card>
+      <Select value={fl.project_id} onChange={(v) => setFl({ ...fl, project_id: v })} options={[['', 'Rank for project…'], ...(projects.data || []).map((p) => [p.id, p.title] as [string, string])]} /><Btn onClick={() => { setPage(1); setApplied(fl); }}>Search</Btn></Card>
     <ErrorBox error={res.error} />{invite.isSuccess && <p className="p-3 rounded bg-pale-green text-secondary-30">Invitation sent.</p>}<ErrorBox error={invite.error} />
     {res.isLoading ? <Spinner /> : !res.data?.items.length ? <Empty icon="person_search" title="No students found" hint="Loosen your filters." /> :
       <div className="grid md:grid-cols-2 gap-gutter-md">{res.data.items.map((s: any) => <Card key={s.student_id} className="flex flex-col gap-2 !p-gutter-md">
@@ -140,7 +145,8 @@ export function Teammates() {
         <div className="flex flex-wrap gap-1">{Object.entries(s.skills).slice(0, 6).map(([k, v]: any) => <Chip key={k} tone={v === 'advanced' ? 'green' : 'neutral'}>{k}</Chip>)}</div>
         {s.match && <p className="text-body-sm text-neutral-40">{s.match.explanation}</p>}
         {open === s.student_id && <div className="text-body-sm bg-light-neutral rounded p-3"><p>{s.bio || 'No bio yet.'}</p><p className="mt-1">Interests: {s.interests.join(', ') || '—'} · {s.experience_count} project(s) · {s.availability_hours ?? '?'} h/week</p>{s.match && <p className="mt-1">Suggested role: {s.match.suggested_contribution}</p>}</div>}
-        <div className="flex gap-2 mt-auto"><Btn v="ghost" onClick={() => setOpen(open === s.student_id ? null : s.student_id)}>View profile</Btn><Btn disabled={!fl.project_id || invite.isPending} title={fl.project_id ? '' : 'Choose a project first'} onClick={() => invite.mutate(s.student_id)}>Invite to project</Btn></div></Card>)}</div>}</Page>;
+        <div className="flex gap-2 mt-auto"><Btn v="ghost" onClick={() => setOpen(open === s.student_id ? null : s.student_id)}>View profile</Btn><Btn disabled={!fl.project_id || invite.isPending} title={fl.project_id ? '' : 'Choose a project first'} onClick={() => invite.mutate(s.student_id)}>Invite to project</Btn></div></Card>)}</div>}
+    {res.data?.total_pages > 1 && <div className="flex items-center justify-center gap-3"><Btn v="ghost" disabled={page <= 1} onClick={() => setPage((value) => value - 1)}>Previous</Btn><span>Page {res.data.page} of {res.data.total_pages} · {res.data.total} students</span><Btn v="ghost" disabled={!res.data.has_next} onClick={() => setPage((value) => value + 1)}>Next</Btn></div>}</Page>;
 }
 
 /* ───── My projects, create, manage ───── */
@@ -189,7 +195,8 @@ export function ManageProject() {
   const { id } = useParams(); const qc = useQueryClient(); const { session, profile } = useAuth(); const uid = session!.user.id; const [tab, setTab] = useState('apps'); const [m, setM] = useState('');
   const p = useQuery({ queryKey: ['proj', id], queryFn: () => q<any>(supabase.from('projects').select('*, project_public_listings(*), project_members(student_id, role, profiles(full_name))').eq('id', id!).maybeSingle()) });
   const apps = useQuery({ queryKey: ['projapps', id], enabled: p.data?.owner_id === uid, queryFn: () => q<any[]>(supabase.from('project_applications').select('*, profiles:applicant_id(full_name,college)').eq('project_id', id!).order('created_at', { ascending: false })) });
-  const recs = useQuery({ queryKey: ['recs', id], enabled: tab === 'recs' && p.data?.owner_id === uid, queryFn: () => api<any[]>(`/projects/${id}/recommendations`) });
+  const [recPage, setRecPage] = useState(1); const [useAiRequirements, setUseAiRequirements] = useState(false);
+  const recs = useQuery({ queryKey: ['recs', id, recPage, useAiRequirements], enabled: tab === 'recs' && p.data?.owner_id === uid, queryFn: () => api<any>(`/projects/${id}/recommendations${useAiRequirements ? '/analyze' : ''}?page=${recPage}&page_size=12`, useAiRequirements ? { method: 'POST' } : {}) });
   const inv = (e: any) => { setM(e.message || ''); };
   const decide = useMutation({ mutationFn: ({ a, d }: any) => q(supabase.rpc('decide_application', { app_id: a, decision: d })), onSuccess: () => { qc.invalidateQueries({ queryKey: ['projapps', id] }); qc.invalidateQueries({ queryKey: ['proj', id] }); }, onError: inv });
   const invite = useMutation({ mutationFn: (sid: string) => q(supabase.from('collaboration_invitations').insert({ project_id: id, sender_id: uid, recipient_id: sid, project_title: p.data.title, message: 'You look like a great fit!' })), onSuccess: () => setM('Invitation sent.'), onError: inv });
@@ -204,7 +211,10 @@ export function ManageProject() {
     {(tab === 'team' || !owner) && <Card><ul className="flex flex-col gap-2">{d.project_members.map((x: any) => <li key={x.student_id} className="flex justify-between"><span>{x.profiles.full_name}</span><Chip>{x.role || 'Member'}</Chip></li>)}</ul></Card>}
     {owner && tab === 'apps' && (apps.isLoading ? <Spinner /> : !apps.data?.length ? <Empty icon="mail" title="No applications yet" hint="Publish a listing so students can find and apply." /> : <div className="flex flex-col gap-2">{apps.data.map((a) => <Card key={a.id} className="!p-gutter-md flex flex-col gap-2"><div className="flex justify-between"><b>{a.profiles.full_name}</b><Chip tone={a.status === 'accepted' ? 'green' : a.status === 'pending' ? 'yellow' : 'neutral'}>{a.status}</Chip></div><p>{a.message}</p>{a.portfolio_url && <a className="text-primary-50 underline" href={a.portfolio_url} target="_blank" rel="noreferrer">Portfolio</a>}
       {a.status === 'pending' && <div className="flex gap-2"><Btn v="green" onClick={() => decide.mutate({ a: a.id, d: 'accepted' })}>Accept</Btn><Btn v="ghost" onClick={() => decide.mutate({ a: a.id, d: 'rejected' })}>Reject</Btn></div>}</Card>)}</div>)}
-    {owner && tab === 'recs' && (recs.isLoading ? <Spinner /> : recs.error ? <ErrorBox error={recs.error} /> : !recs.data?.length ? <Empty title="No candidates yet" hint="Add required skills to this project to get recommendations." /> : <div className="grid md:grid-cols-2 gap-gutter-md">{recs.data!.map((r) => <Card key={r.student_id} className="!p-gutter-md flex flex-col gap-2"><div className="flex justify-between"><b>{r.name}</b><Score v={r.score} /></div><p className="text-body-sm text-neutral-40">{r.explanation}</p><p className="text-body-sm">{r.suggested_contribution}</p><div className="flex flex-wrap gap-1">{r.matching_skills.map((s: string) => <Chip key={s} tone="green">{s}</Chip>)}{r.missing_skills.map((s: string) => <Chip key={s}>{s}</Chip>)}</div><Btn onClick={() => invite.mutate(r.student_id)}>Invite</Btn></Card>)}</div>)}</Page>;
+    {owner && tab === 'recs' && <><div className="flex gap-2"><Btn v={useAiRequirements ? 'ghost' : 'primary'} onClick={() => { setRecPage(1); setUseAiRequirements(false); }}>Saved requirements</Btn><Btn v={useAiRequirements ? 'primary' : 'ghost'} onClick={() => { setRecPage(1); setUseAiRequirements(true); }}>Analyze description with Gemini</Btn></div>
+      {recs.isLoading ? <Spinner /> : recs.error ? <ErrorBox error={recs.error} /> : !recs.data?.items.length ? <Empty title="No candidates yet" hint="Add project requirements or a description to get recommendations." /> :
+        <><div className="grid md:grid-cols-2 gap-gutter-md">{recs.data.items.map((r: any) => <Card key={r.student_id} className="!p-gutter-md flex flex-col gap-2"><div className="flex justify-between"><b>{r.name}</b><Score v={r.score} /></div><p className="text-body-sm text-neutral-40">{r.explanation}</p><p className="text-body-sm">{r.suggested_contribution}</p><div className="flex flex-wrap gap-1">{r.matching_skills.map((s: string) => <Chip key={s} tone="green">{s}</Chip>)}{r.missing_skills.map((s: string) => <Chip key={s}>{s}</Chip>)}{r.matching_interests?.map((s: string) => <Chip key={s} tone="orange">{s}</Chip>)}</div><Btn onClick={() => invite.mutate(r.student_id)}>Invite</Btn></Card>)}</div>
+          {recs.data.total_pages > 1 && <div className="flex items-center justify-center gap-3"><Btn v="ghost" disabled={recPage <= 1} onClick={() => setRecPage((value) => value - 1)}>Previous</Btn><span>Page {recs.data.page} of {recs.data.total_pages} · {recs.data.total} students</span><Btn v="ghost" disabled={recPage >= recs.data.total_pages} onClick={() => setRecPage((value) => value + 1)}>Next</Btn></div>}</>}</>}</Page>;
 }
 
 /* ───── Applications & invitations ───── */
